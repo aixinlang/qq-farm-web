@@ -336,6 +336,19 @@ def handle_feishu_event(payload: dict) -> tuple[dict, HTTPStatus]:
     return {"ok": True, "message": "未命中命令，已忽略", "text": text[:200]}, HTTPStatus.OK
 
 
+def parse_json_body(raw_body: bytes) -> tuple[dict, str]:
+    text = raw_body.decode("utf-8", errors="replace").strip()
+    if not text:
+        return {}, ""
+    try:
+        payload = json.loads(text)
+        if isinstance(payload, dict):
+            return payload, ""
+        return {}, "JSON body must be an object"
+    except json.JSONDecodeError as exc:
+        return {}, f"JSON 格式不正确：{exc}"
+
+
 def tail_text(text: str, max_chars: int = 8000) -> str:
     if len(text) <= max_chars:
         return text
@@ -726,6 +739,14 @@ function saveXueqiu(test) {{
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
+        if path == "/api/feishu/events":
+            query = parse_qs(parsed.query)
+            challenge = query.get("challenge", [""])[0]
+            if challenge:
+                self.send_json({"challenge": challenge})
+            else:
+                self.send_json({"ok": True, "message": "Feishu callback endpoint is ready"})
+            return
         if path == "/login":
             if self.current_user():
                 self.redirect("/")
@@ -778,18 +799,19 @@ function saveXueqiu(test) {{
         path = parsed.path
         raw_body = self.read_body()
         is_json = "application/json" in (self.headers.get("Content-Type", "") or "")
-        form = {} if is_json else parse_qs(raw_body.decode("utf-8", errors="replace"))
-        try:
-            payload = json.loads(raw_body.decode("utf-8", errors="replace") or "{}") if is_json else {}
-        except json.JSONDecodeError:
-            self.send_json({"ok": False, "message": "JSON 格式不正确"}, HTTPStatus.BAD_REQUEST)
-            return
         if path == "/api/feishu/events":
-            if not is_json:
-                self.send_json({"ok": False, "message": "飞书事件必须使用 JSON"}, HTTPStatus.BAD_REQUEST)
+            payload, error = parse_json_body(raw_body)
+            if error:
+                self.send_json({"ok": False, "message": error}, HTTPStatus.BAD_REQUEST)
                 return
             result, status = handle_feishu_event(payload)
             self.send_json(result, status)
+            return
+
+        form = {} if is_json else parse_qs(raw_body.decode("utf-8", errors="replace"))
+        payload, error = parse_json_body(raw_body) if is_json else ({}, "")
+        if error:
+            self.send_json({"ok": False, "message": error}, HTTPStatus.BAD_REQUEST)
             return
         if path == "/login":
             username = form.get("username", [""])[0].strip()
