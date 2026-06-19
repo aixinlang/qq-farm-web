@@ -369,7 +369,7 @@ def run(host: str, port: int) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Password-protected ETF dashboard server")
     parser.add_argument("--host", default=os.environ.get("ETF_WEB_HOST", "0.0.0.0"))
-    parser.add_argument("--port", type=int, default=int(os.environ.get("ETF_WEB_PORT", "8000")))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", os.environ.get("ETF_WEB_PORT", "8000"))))
     args = parser.parse_args()
     run(args.host, args.port)
     return 0

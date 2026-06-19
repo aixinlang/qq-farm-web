@@ -60,3 +60,26 @@ server {
 ```
 
 配置 HTTPS 时，可用 certbot 或云服务商证书管理功能给 `yangugu.xyz` 签发证书。
+
+## Render 免费版部署
+
+仓库根目录已提供 `render.yaml`。Render 会自动执行：
+
+```bash
+pip install -r requirements.txt
+python src/run_all.py --no-dashboard --dry-run
+python dashboards/etf_rotation_dashboard/build_dashboard.py
+python src/web_server.py --host 0.0.0.0
+```
+
+注意：Render 免费实例的文件系统不适合长期保存运行时修改。你在网页里修改密码后，服务重启或重新部署可能恢复为默认 `admin/admin`。正式公开前，建议在 Render 后台关闭自动部署，或后续接入数据库/持久化磁盘保存密码。
+
+部署步骤：
+
+1. 进入 Render Dashboard。
+2. New -> Blueprint，选择 GitHub 仓库。
+3. 选择包含本项目的分支。
+4. Render 识别 `render.yaml` 后创建服务。
+5. 部署成功后先访问 Render 分配的 `*.onrender.com` 地址测试登录。
+6. Settings -> Custom Domains 添加 `yangugu.xyz`。
+7. 按 Render 提示到域名 DNS 添加 CNAME 或 A/ALIAS 记录。
