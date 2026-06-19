@@ -1,0 +1,21 @@
+.venv/
+__pycache__/
+*.py[cod]
+
+# Local private credentials and browser profiles
+config/web_auth.json
+config/xueqiu_cookie.txt
+config/xueqiu_config.json
+config/feishu_webhook.txt
+config/.xueqiu_browser/
+local_private/
+
+# Local logs and scheduler output
+*.log
+cache/
+data/
+results/
+dashboards/etf_rotation_dashboard/data.js
+
+# Packaged archives
+*.zip

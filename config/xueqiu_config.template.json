@@ -1,0 +1,8 @@
+{
+  "portfolio_code": "ZH000000",
+  "portfolio_market": "cn",
+  "comment_template": "double_momentum_codex2 rebalance {signal_date} -> {exec_date}",
+  "weight_threshold": 0.1,
+  "rebalance_tolerance_pct": 2.0,
+  "timeout": 20
+}
