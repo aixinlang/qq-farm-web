@@ -15,7 +15,6 @@ local_private/
 cache/
 data/
 results/
-dashboards/etf_rotation_dashboard/data.js
 
 # Packaged archives
 *.zip

@@ -3,10 +3,7 @@ services:
     name: etf-rotation-dashboard
     runtime: python
     plan: free
-    buildCommand: |
-      pip install -r requirements.txt
-      python src/run_all.py --no-dashboard --dry-run
-      python dashboards/etf_rotation_dashboard/build_dashboard.py
+    buildCommand: pip install -r requirements.txt
     startCommand: python src/web_server.py --host 0.0.0.0
     autoDeploy: true
     envVars:
