@@ -620,7 +620,7 @@ td:first-child {
 }
 
 .modal-panel {
-  width: min(940px, 100%);
+  width: min(1040px, 100%);
   max-height: min(82vh, 780px);
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
@@ -661,9 +661,181 @@ td:first-child {
   padding: 18px;
   overflow: auto;
   color: #24312a;
+  font: 14px/1.55 "Microsoft YaHei UI", "Aptos", sans-serif;
+}
+
+.detail-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.detail-kpi {
+  min-height: 86px;
+  display: grid;
+  align-content: center;
+  gap: 5px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.56);
+}
+
+.detail-kpi span,
+.detail-kpi small,
+.detail-section-head span,
+.detail-bar-label span,
+.detail-step span {
+  color: var(--muted);
+}
+
+.detail-kpi strong {
+  font-size: 22px;
+}
+
+.detail-section {
+  margin-top: 14px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.45);
+}
+
+.detail-section-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: baseline;
+  margin-bottom: 12px;
+}
+
+.detail-section-head h4 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.detail-notice {
+  padding: 14px;
+  border-radius: 8px;
+  color: var(--green);
+  background: rgba(19, 122, 85, 0.08);
+}
+
+.detail-notice.warning {
+  color: var(--red);
+  background: rgba(189, 76, 53, 0.08);
+}
+
+.detail-flow {
+  display: grid;
+  gap: 0;
+}
+
+.detail-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 26px 1fr;
+  gap: 10px;
+  padding: 0 0 18px;
+}
+
+.detail-step::before {
+  content: "";
+  position: absolute;
+  left: 7px;
+  top: 15px;
+  bottom: 0;
+  width: 2px;
+  background: rgba(19, 122, 85, 0.18);
+}
+
+.detail-step:last-child {
+  padding-bottom: 0;
+}
+
+.detail-step:last-child::before {
+  display: none;
+}
+
+.detail-step i {
+  width: 16px;
+  height: 16px;
+  margin-top: 4px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 0 5px rgba(19, 122, 85, 0.12);
+}
+
+.detail-step.pending i {
+  background: var(--red);
+  box-shadow: 0 0 0 5px rgba(189, 76, 53, 0.12);
+}
+
+.detail-step strong {
+  display: block;
+}
+
+.detail-bars {
+  display: grid;
+  gap: 10px;
+}
+
+.detail-bar-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.2fr) minmax(180px, 2fr) 90px;
+  gap: 12px;
+  align-items: center;
+}
+
+.detail-bar-label {
+  display: grid;
+  gap: 2px;
+}
+
+.detail-bar-track {
+  height: 12px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(24, 34, 29, 0.09);
+}
+
+.detail-bar-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--green);
+}
+
+.detail-bar-track i.negative {
+  background: var(--red);
+}
+
+.detail-table-wrap {
+  overflow: auto;
+}
+
+.detail-table th,
+.detail-table td {
+  font-size: 13px;
+}
+
+.detail-log {
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  overflow: auto;
+  color: #24312a;
+  background: rgba(24, 34, 29, 0.06);
   font: 13px/1.55 Consolas, "Microsoft YaHei UI", monospace;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.detail-reason {
+  margin: 8px 0;
+  padding-left: 14px;
+  border-left: 3px solid rgba(19, 122, 85, 0.24);
 }
 
 @media (max-width: 1120px) {
@@ -706,6 +878,15 @@ td:first-child {
   .holding-row .bar {
     grid-column: 1 / -1;
     order: 3;
+  }
+
+  .detail-kpis,
+  .detail-bar-row {
+    grid-template-columns: 1fr;
+  }
+
+  .detail-bar-row {
+    gap: 6px;
   }
 
   .candidate-card {

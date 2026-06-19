@@ -40,16 +40,331 @@ function pushButton(label) {
   return `<button class="action-button secondary-action" type="button" data-push-feishu>${html(label)}</button>`;
 }
 
-function stringifyDetail(value) {
-  if (Array.isArray(value)) {
-    if (!value.length) return "暂无明细";
-    return value.map((item, index) => `${index + 1}. ${typeof item === "object" ? JSON.stringify(item, null, 2) : item}`).join("\n\n");
-  }
-  if (value && typeof value === "object") return JSON.stringify(value, null, 2);
-  return String(value ?? "暂无明细");
+function detail(type, title, value = {}) {
+  return { type, title, value };
 }
 
-function showModal(title, content) {
+function n(value, fallback = 0) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function moneyText(value) {
+  return Number.isFinite(Number(value)) ? fmtMoney(value) : html(value || "-");
+}
+
+function notice(text, tone = "") {
+  return `<div class="detail-notice ${tone}">${html(text)}</div>`;
+}
+
+function kpiGrid(items) {
+  return `<div class="detail-kpis">${items.map((item) => `
+    <div class="detail-kpi">
+      <span>${html(item.label)}</span>
+      <strong>${html(item.value)}</strong>
+      ${item.note ? `<small>${html(item.note)}</small>` : ""}
+    </div>
+  `).join("")}</div>`;
+}
+
+function detailTable(headers, rows, empty = "暂无数据") {
+  if (!rows?.length) return notice(empty);
+  return `<div class="detail-table-wrap"><table class="detail-table">
+    <thead><tr>${headers.map((item) => `<th>${html(item)}</th>`).join("")}</tr></thead>
+    <tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody>
+  </table></div>`;
+}
+
+function barList(items, options = {}) {
+  if (!items?.length) return notice(options.empty || "暂无数据");
+  const max = Math.max(...items.map((item) => Math.abs(n(item.value))), 1);
+  return `<div class="detail-bars">${items.map((item) => {
+    const value = n(item.value);
+    const width = Math.max(2, Math.abs(value) / max * 100);
+    const cls = value < 0 ? "negative" : "positive";
+    return `<div class="detail-bar-row">
+      <div class="detail-bar-label"><strong>${html(item.label)}</strong><span>${html(item.note || "")}</span></div>
+      <div class="detail-bar-track"><i class="${cls}" style="width:${width}%"></i></div>
+      <b class="${cls}">${html(item.display ?? value)}</b>
+    </div>`;
+  }).join("")}</div>`;
+}
+
+function flowLine(steps) {
+  return `<div class="detail-flow">${steps.map((step) => `
+    <div class="detail-step ${step.done === false ? "pending" : ""}">
+      <i></i>
+      <div><strong>${html(step.title)}</strong><span>${html(step.text || "")}</span></div>
+    </div>
+  `).join("")}</div>`;
+}
+
+function section(title, body, note = "") {
+  return `<section class="detail-section">
+    <div class="detail-section-head"><h4>${html(title)}</h4>${note ? `<span>${html(note)}</span>` : ""}</div>
+    ${body}
+  </section>`;
+}
+
+function renderHolding(item) {
+  return [
+    kpiGrid([
+      { label: "代码", value: item.symbol || "-" },
+      { label: "权重", value: fmtPct(item.weight, 0) },
+      { label: "类别", value: item.category || "-" },
+    ]),
+    section("配置含义", barList([{ label: item.name || item.symbol || "持仓", value: n(item.weight), display: fmtPct(item.weight, 0), note: "目标组合中的仓位占比" }])),
+  ].join("");
+}
+
+function renderChange(item) {
+  const delta = n(item.delta);
+  return [
+    kpiGrid([
+      { label: "方向", value: delta >= 0 ? "买入/加仓" : "卖出/减仓" },
+      { label: "当前", value: fmtPct(item.current, 0) },
+      { label: "目标", value: fmtPct(item.target, 0) },
+      { label: "变化", value: fmtPct(delta, 0, true) },
+    ]),
+    section("调仓路径", flowLine([
+      { title: "当前仓位", text: `${item.name || item.symbol || "-"} ${fmtPct(item.current, 0)}` },
+      { title: delta >= 0 ? "提高仓位" : "降低仓位", text: `变化 ${fmtPct(delta, 0, true)}` },
+      { title: "目标仓位", text: `${fmtPct(item.target, 0)}` },
+    ])),
+  ].join("");
+}
+
+function renderCandidate(item) {
+  return [
+    kpiGrid([
+      { label: "排名", value: item.rank ? `#${item.rank}` : "-" },
+      { label: "20日", value: fmtPct(item.ret20, 2, true) },
+      { label: "60日", value: fmtPct(item.ret60, 2, true) },
+      { label: "125日", value: fmtPct(item.ret125, 2, true) },
+      { label: "63日波动", value: fmtPct(item.vol63, 2) },
+      { label: "状态", value: item.held ? "目标持仓" : "候选观察" },
+    ]),
+    section("动量过程线", barList([
+      { label: "20日收益", value: n(item.ret20), display: fmtPct(item.ret20, 2, true) },
+      { label: "60日收益", value: n(item.ret60), display: fmtPct(item.ret60, 2, true) },
+      { label: "125日收益", value: n(item.ret125), display: fmtPct(item.ret125, 2, true) },
+      { label: "综合得分", value: n(item.score), display: n(item.score).toFixed(2), note: "用于排序的模型分" },
+    ])),
+  ].join("");
+}
+
+function renderTrade(item) {
+  return [
+    kpiGrid([
+      { label: "日期", value: item.date || "-" },
+      { label: "方向", value: item.direction || "-" },
+      { label: "价格", value: item.price || "-" },
+      { label: "金额", value: moneyText(item.amount) },
+    ]),
+    section("交易明细", detailTable(["字段", "值"], [
+      ["名称", html(item.name || "-")],
+      ["代码", html(item.symbol || "-")],
+      ["数量", html(item.shares || item.quantity || "-")],
+      ["权重", html(item.weight === undefined ? "-" : fmtPct(item.weight, 2))],
+    ])),
+  ].join("");
+}
+
+function renderMetrics(value) {
+  return [
+    kpiGrid([
+      { label: "总收益", value: fmtPct(value.totalReturn), note: `${fmtMoney(value.initialCapital)} -> ${fmtMoney(value.finalValue)}` },
+      { label: "年化收益", value: fmtPct(value.annualReturn), note: `基准 ${fmtPct(value.benchmarkAnnual)}` },
+      { label: "最大回撤", value: fmtPct(value.maxDrawdown), note: `最长 ${value.maxDdDuration || "-"} 天` },
+      { label: "Sharpe", value: n(value.sharpe).toFixed(3), note: `Sortino ${n(value.sortino).toFixed(3)}` },
+      { label: "胜率", value: fmtPct(value.winRate), note: `盈亏比 ${n(value.profitLossRatio).toFixed(2)}` },
+      { label: "调仓频率", value: `${n(value.avgWeeklyRebalances).toFixed(2)}次/周`, note: `交易 ${value.totalTrades || 0} 笔` },
+    ]),
+    section("收益与风险拆解", barList([
+      { label: "策略年化", value: n(value.annualReturn), display: fmtPct(value.annualReturn) },
+      { label: "基准年化", value: n(value.benchmarkAnnual), display: fmtPct(value.benchmarkAnnual) },
+      { label: "最大回撤", value: n(value.maxDrawdown), display: fmtPct(value.maxDrawdown) },
+      { label: "胜率", value: n(value.winRate), display: fmtPct(value.winRate) },
+    ])),
+  ].join("");
+}
+
+function renderSignal(value) {
+  const state = value.state || {};
+  return [
+    kpiGrid([
+      { label: "信号日", value: value.signalDate || "-" },
+      { label: "执行日", value: value.execDate || "-" },
+      { label: "市场状态", value: value.marketStatus || "-" },
+      { label: "综合得分", value: n(state.avgScore).toFixed(3) },
+      { label: "市场宽度", value: fmtPct(state.breadth || 0) },
+      { label: "进攻预算", value: fmtPct(state.attackBudget || 0, 0) },
+    ]),
+    section("信号生成流程", flowLine([
+      { title: "读取基金池行情", text: `最新信号日 ${value.signalDate || "-"}` },
+      { title: "计算动量与市场状态", text: `市场宽度 ${fmtPct(state.breadth || 0)}，综合得分 ${n(state.avgScore).toFixed(3)}` },
+      { title: "生成目标持仓", text: state.rebalanceSignal ? "本期触发调仓" : "本期未触发强制调仓" },
+      { title: "计划执行", text: `执行日 ${value.execDate || "-"}` },
+    ])),
+    section("强势候选", detailTable(["代码", "名称", "得分", "分类"], (value.topScores || []).map((row) => [
+      html(row[0] || "-"), html(row[1] || "-"), html(row[2] ?? "-"), html(row[3] || "-"),
+    ]), "暂无候选数据")),
+  ].join("");
+}
+
+function renderDataHealth(value) {
+  return [
+    kpiGrid([
+      { label: "覆盖率", value: `${n(value.freshCoveragePct).toFixed(0)}%` },
+      { label: "基金池", value: value.poolSize || 0 },
+      { label: "缓存命中", value: value.cachedCount || 0 },
+      { label: "失败", value: value.failedCount || 0 },
+      { label: "最新数据日", value: value.referenceLatestDate || "-" },
+      { label: "质量提示", value: `${(value.qualityIssueCodes || []).length} 个` },
+    ]),
+    section("数据处理过程", flowLine([
+      { title: "基金池读取", text: `共 ${value.poolSize || 0} 个标的` },
+      { title: "行情补齐", text: `成功下载 ${value.successCount || 0}，缓存复用 ${value.cachedCount || 0}` },
+      { title: "数据日期校验", text: `预期 ${value.expectedLatestDate || "-"}，实际 ${value.referenceLatestDate || "-"}` },
+      { title: "质量检查", text: `提示 ${(value.qualityIssueCodes || []).length} 个，失败 ${(value.failedCodes || []).length} 个` },
+    ])),
+    section("来源分布", barList(Object.entries(value.sourceCounts || {}).map(([label, count]) => ({ label, value: count, display: count })))),
+    section("质量提示标的", fundTable(value.qualityIssueCodes || []), "点击具体标的可在候选池继续核对"),
+  ].join("");
+}
+
+function fundTable(items) {
+  return detailTable(["代码", "名称"], (items || []).map((item) => [html(item.symbol || "-"), html(item.name || "-")]), "暂无标的");
+}
+
+function renderXueqiu(value) {
+  return [
+    kpiGrid([
+      { label: "组合代码", value: value.portfolioCode || "-" },
+      { label: "信号日", value: value.signalDate || data.signal.signalDate || "-" },
+      { label: "执行日", value: value.execDate || data.signal.execDate || "-" },
+      { label: "变更条数", value: value.changeCount || 0 },
+      { label: "买入", value: value.buyCount || 0 },
+      { label: "卖出", value: value.sellCount || 0 },
+    ]),
+    section("调仓过程", flowLine([
+      { title: "读取当前雪球组合", text: value.portfolioCode ? `组合 ${value.portfolioCode}` : "还未配置雪球组合代码" },
+      { title: "比较模型目标持仓", text: `发现 ${value.changeCount || 0} 条变化` },
+      { title: "生成提交计划", text: `买入 ${value.buyCount || 0} 条，卖出 ${value.sellCount || 0} 条` },
+    ])),
+    section("变更明细", detailTable(["名称", "代码", "当前", "目标", "变化"], (value.changes || []).map((item) => [
+      html(item.name || "-"), html(item.symbol || "-"), html(fmtPct(item.current, 0)), html(fmtPct(item.target, 0)), `<b class="${n(item.delta) >= 0 ? "positive" : "negative"}">${html(fmtPct(item.delta, 0, true))}</b>`,
+    ]), "最新信号没有需要提交的调仓变化")),
+  ].join("");
+}
+
+function renderMonth(value) {
+  return [
+    kpiGrid([
+      { label: "月份", value: value.label },
+      { label: "收益率", value: value.value === undefined ? "-" : fmtPct(value.value, 2, true) },
+      { label: "年度", value: value.year },
+    ]),
+    section("同年收益过程", barList(value.months.map((item) => ({
+      label: item.month,
+      value: item.value === undefined ? 0 : item.value,
+      display: item.value === undefined ? "-" : fmtPct(item.value, 2, true),
+    })))),
+  ].join("");
+}
+
+function renderHistory(value) {
+  return [
+    kpiGrid([
+      { label: "日期", value: value.date || "-" },
+      { label: "持仓数", value: value.count || 0 },
+      { label: "总仓位", value: fmtPct(value.gross || 0, 0) },
+    ]),
+    section("当期持仓", detailTable(["名称", "代码", "权重"], (value.holdings || []).map((item) => [
+      html(item.name || "-"), html(item.symbol || "-"), html(fmtPct(item.weight, 0)),
+    ]), "暂无历史持仓")),
+  ].join("");
+}
+
+function renderExplanation(item) {
+  return [
+    kpiGrid([
+      { label: "代码", value: item.symbol || "-" },
+      { label: "权重", value: fmtPct(item.weight, 0) },
+      { label: "排名", value: item.rank ? `#${item.rank}` : "-" },
+      { label: "得分", value: n(item.score).toFixed(2) },
+      { label: "角色", value: item.role || "-" },
+      { label: "波动", value: fmtPct(item.vol63, 2) },
+    ]),
+    section("评分构成", barList([
+      { label: "20日收益", value: n(item.ret20), display: fmtPct(item.ret20, 2, true) },
+      { label: "60日收益", value: n(item.ret60), display: fmtPct(item.ret60, 2, true) },
+      { label: "125日收益", value: n(item.ret125), display: fmtPct(item.ret125, 2, true) },
+      { label: "综合得分", value: n(item.score), display: n(item.score).toFixed(2) },
+    ])),
+    section("入选原因", (item.reasons || []).map((reason) => `<p class="detail-reason">${html(reason)}</p>`).join("") || notice("暂无原因说明")),
+    section("风险提示", detailTable(["类型", "说明"], [
+      ["得分", html(item.scoreNote || "-")],
+      ["风险", html(item.riskNote || "-")],
+    ])),
+  ].join("");
+}
+
+function renderRunResult(result) {
+  const steps = (result.steps || []).map((step, index) => ({
+    title: index === 0 ? "运行模型" : "重建看板",
+    text: `${step.ok ? "成功" : "失败"}，耗时 ${step.elapsed_seconds || 0}s`,
+    done: step.ok,
+  }));
+  return [
+    kpiGrid([
+      { label: "结果", value: result.ok ? "完成" : "失败" },
+      { label: "模式", value: result.mode || "-" },
+      { label: "耗时", value: `${result.elapsed_seconds || 0}s` },
+      { label: "数据日", value: result.data?.range_end || result.data?.generated_hint || "-" },
+    ]),
+    section("运行过程", flowLine(steps.length ? steps : [{ title: "等待结果", text: result.message || "-" }])),
+    result.steps?.some((step) => !step.ok) ? section("失败日志", `<pre class="detail-log">${html(result.steps.find((step) => !step.ok)?.output_tail || result.message || "暂无日志")}</pre>`) : "",
+  ].join("");
+}
+
+function renderPushResult(result) {
+  return [
+    kpiGrid([
+      { label: "结果", value: result.ok ? "推送成功" : "推送失败" },
+      { label: "HTTP", value: result.http_status || "-" },
+      { label: "飞书返回", value: result.parsed?.msg || result.message || "-" },
+    ]),
+    section("发送内容预览", `<pre class="detail-log">${html(result.preview || "暂无预览")}</pre>`),
+    result.ok ? "" : section("处理建议", notice(result.parsed?.msg === "Key Words Not Found" ? "飞书机器人启用了关键词安全校验，请在飞书机器人安全设置里添加关键词：ETF轮动 或 今日调仓。" : "请检查飞书 Webhook、关键词或签名配置。", "warning")),
+  ].join("");
+}
+
+function renderDetail(item) {
+  if (!item) return notice("暂无明细");
+  const value = item.value || {};
+  const map = {
+    holding: renderHolding,
+    change: renderChange,
+    candidate: renderCandidate,
+    trade: renderTrade,
+    metrics: renderMetrics,
+    signal: renderSignal,
+    dataHealth: renderDataHealth,
+    xueqiu: renderXueqiu,
+    month: renderMonth,
+    history: renderHistory,
+    explanation: renderExplanation,
+  };
+  if (map[item.type]) return map[item.type](value);
+  if (item.type === "dataSuccess") return renderDataHealth({ ...data.dataHealth, ...value });
+  if (item.type === "dataLatest") return renderDataHealth(data.dataHealth);
+  if (item.type === "dataSource") return section("来源分布", barList(Object.entries(value || {}).map(([label, count]) => ({ label, value: count, display: count }))));
+  if (item.type === "fundList") return section(item.title || "标的列表", fundTable(value));
+  return section("明细", detailTable(["字段", "值"], Object.entries(value).map(([key, val]) => [html(key), html(Array.isArray(val) || typeof val === "object" ? JSON.stringify(val) : val)])));
+}
+
+function showModal(title, content, options = {}) {
   let modal = document.querySelector("#detailModal");
   if (!modal) {
     modal = document.createElement("div");
@@ -58,7 +373,7 @@ function showModal(title, content) {
     modal.innerHTML = `
       <div class="modal-panel">
         <div class="modal-head"><h3></h3><button class="modal-close" type="button">关闭</button></div>
-        <pre class="modal-body"></pre>
+        <div class="modal-body"></div>
       </div>
     `;
     document.body.appendChild(modal);
@@ -68,13 +383,15 @@ function showModal(title, content) {
     });
   }
   modal.querySelector("h3").textContent = title;
-  modal.querySelector(".modal-body").textContent = content;
+  const body = modal.querySelector(".modal-body");
+  if (options.text) body.textContent = content;
+  else body.innerHTML = content;
   modal.classList.add("show");
 }
 
 async function runUpdate(mode) {
   const title = mode === "xueqiu" ? "雪球调仓计划更新" : "全局模型更新";
-  showModal(title, "正在运行，请不要重复点击。全量更新可能需要几分钟...");
+  showModal(title, notice("正在运行，请不要重复点击。全量更新可能需要几分钟..."));
   try {
     const resp = await fetch("/api/admin/run-update", {
       method: "POST",
@@ -82,18 +399,18 @@ async function runUpdate(mode) {
       body: JSON.stringify({ mode }),
     });
     const result = await resp.json();
-    showModal(title, stringifyDetail(result));
+    showModal(title, renderRunResult(result));
     if (result.ok) {
       setTimeout(() => window.location.reload(), 1200);
     }
   } catch (error) {
-    showModal(title, `请求失败：${error.message || error}`);
+    showModal(title, notice(`请求失败：${error.message || error}`, "warning"));
   }
 }
 
 async function pushFeishu() {
   const title = "推送飞书";
-  showModal(title, "正在整理最新调仓结果并推送到飞书...");
+  showModal(title, notice("正在整理最新调仓结果并推送到飞书..."));
   try {
     const resp = await fetch("/api/admin/push-feishu", {
       method: "POST",
@@ -101,9 +418,9 @@ async function pushFeishu() {
       body: JSON.stringify({ source: "网页按钮" }),
     });
     const result = await resp.json();
-    showModal(title, stringifyDetail(result));
+    showModal(title, renderPushResult(result));
   } catch (error) {
-    showModal(title, `请求失败：${error.message || error}`);
+    showModal(title, notice(`请求失败：${error.message || error}`, "warning"));
   }
 }
 
@@ -170,7 +487,7 @@ function holdingRows(items) {
   const max = Math.max(...items.map((item) => Number(item.weight || 0)), 1);
   return items.map((item) => {
     const key = `holding:${item.symbol}`;
-    detailPayloads[key] = { title: `${item.name} ${item.symbol}`, value: item };
+    detailPayloads[key] = detail("holding", `${item.name} ${item.symbol}`, item);
     return `
     <div class="holding-row detail-trigger" data-detail="${html(key)}" tabindex="0">
       <div class="name"><strong>${html(item.name)}</strong><span>${html(item.symbol)} · ${html(item.category)}</span></div>
@@ -186,7 +503,7 @@ function changeRows(changes) {
   return changes.map((item, index) => {
     const action = Number(item.delta || 0) > 0 ? "buy" : "sell";
     const key = `change:${index}`;
-    detailPayloads[key] = { title: `${item.name || item.symbol || "调仓变化"}`, value: item };
+    detailPayloads[key] = detail("change", `${item.name || item.symbol || "调仓变化"}`, item);
     return `
       <div class="change-row detail-trigger" data-detail="${html(key)}" tabindex="0">
         <div class="name"><strong>${action === "buy" ? "调入/加仓" : "卖出/减仓"} ${html(item.name)}</strong><span>${html(item.symbol)}：${fmtPct(item.current, 0)} → ${fmtPct(item.target, 0)}</span></div>
@@ -200,7 +517,7 @@ function tradeRows(trades) {
   if (!trades?.length) return `<div class="empty">暂无成交记录</div>`;
   return trades.map((item, index) => {
     const key = `trade:${index}`;
-    detailPayloads[key] = { title: `${item.date} ${item.name}`, value: item };
+    detailPayloads[key] = detail("trade", `${item.date} ${item.name}`, item);
     return `
     <div class="trade-row detail-trigger" data-detail="${html(key)}" tabindex="0">
       <div class="name"><strong>${html(item.direction)} ${html(item.name)}</strong><span>${html(item.symbol)} · ${html(item.date)} · 价格 ${html(item.price)}</span></div>
@@ -223,9 +540,27 @@ function monthlyTable() {
           ${months.map((month) => {
             const value = matrix[year][month];
             const cls = value === undefined ? "" : value >= 0 ? "positive" : "negative";
-            return `<td class="${cls}">${value === undefined ? "-" : fmtPct(value, 2, true)}</td>`;
+            const key = `month:${year}-${month}`;
+            detailPayloads[key] = detail("month", `${year}-${month} 月度收益`, {
+              year,
+              month,
+              label: `${year}-${month}`,
+              value,
+              months: months.map((m) => ({ month: `${year}-${m}`, value: matrix[year][m] })),
+            });
+            return `<td class="${cls} detail-trigger" data-detail="${html(key)}" tabindex="0">${value === undefined ? "-" : fmtPct(value, 2, true)}</td>`;
           }).join("")}
-          <td class="${(data.monthly.annual[year] || 0) >= 0 ? "positive" : "negative"}">${fmtPct(data.monthly.annual[year] || 0, 2, true)}</td>
+          ${(() => {
+            const key = `month:${year}-annual`;
+            detailPayloads[key] = detail("month", `${year} 全年收益`, {
+              year,
+              month: "全年",
+              label: `${year} 全年`,
+              value: data.monthly.annual[year] || 0,
+              months: months.map((m) => ({ month: `${year}-${m}`, value: matrix[year][m] })),
+            });
+            return `<td class="${(data.monthly.annual[year] || 0) >= 0 ? "positive" : "negative"} detail-trigger" data-detail="${html(key)}" tabindex="0">${fmtPct(data.monthly.annual[year] || 0, 2, true)}</td>`;
+          })()}
         </tr>
       `).join("")}</tbody>
     </table>
@@ -241,7 +576,7 @@ function candidateCards() {
   });
   return rows.map((item) => {
     const key = `candidate:${item.symbol}`;
-    detailPayloads[key] = { title: `${item.name} ${item.symbol}`, value: item };
+    detailPayloads[key] = detail("candidate", `${item.name} ${item.symbol}`, item);
     return `
     <article class="candidate-card detail-trigger" data-detail="${html(key)}" tabindex="0">
       <div class="rank">${item.rank}</div>
@@ -258,8 +593,11 @@ function candidateCards() {
 function holdingExplanationCards() {
   const items = data.holdingExplanations || [];
   if (!items.length) return `<div class="empty">暂无持仓解释数据</div>`;
-  return items.map((item) => `
-    <article class="explain-card ${Number(item.weight || 0) >= 20 ? "core" : ""}">
+  return items.map((item) => {
+    const key = `explain:${item.symbol}`;
+    detailPayloads[key] = detail("explanation", `${item.name} 配置解释`, item);
+    return `
+    <article class="explain-card detail-trigger ${Number(item.weight || 0) >= 20 ? "core" : ""}" data-detail="${html(key)}" tabindex="0">
       <div class="explain-head">
         <div>
           <strong>${html(item.name)}</strong>
@@ -283,7 +621,8 @@ function holdingExplanationCards() {
         <span>${html(item.riskNote)}</span>
       </div>
     </article>
-  `).join("");
+  `;
+  }).join("");
 }
 
 function render() {
@@ -291,16 +630,16 @@ function render() {
   const m = data.metrics;
   const signal = data.signal.state || {};
   const categories = ["全部", "当前持仓", ...new Set(data.candidates.map((item) => item.category))];
-  detailPayloads.metrics = { title: "绩效指标明细", value: data.metrics };
-  detailPayloads.signal = { title: "信号状态明细", value: data.signal };
-  detailPayloads.dataHealth = { title: "基金数据质量总览", value: data.dataHealth };
-  detailPayloads.dataSuccess = { title: "数据下载统计", value: { successCount: data.dataHealth.successCount, cachedCount: data.dataHealth.cachedCount, poolSize: data.dataHealth.poolSize, sourceCounts: data.dataHealth.sourceCounts } };
-  detailPayloads.dataLatest = { title: "最新数据日期", value: { referenceLatestDate: data.dataHealth.referenceLatestDate, expectedLatestDate: data.dataHealth.expectedLatestDate, runTime: data.dataHealth.runTime } };
-  detailPayloads.dataSource = { title: "数据来源统计", value: data.dataHealth.sourceCounts || {} };
-  detailPayloads.dataQuality = { title: "质量提示标的", value: data.dataHealth.qualityIssueCodes || [] };
-  detailPayloads.dataFallback = { title: "备用源标的", value: data.dataHealth.fallbackCodes || [] };
-  detailPayloads.dataFailed = { title: "失败标的", value: data.dataHealth.failedCodes || [] };
-  detailPayloads.xueqiu = { title: "雪球调仓计划明细", value: data.xueqiu };
+  detailPayloads.metrics = detail("metrics", "绩效指标详情", data.metrics);
+  detailPayloads.signal = detail("signal", "信号状态详情", data.signal);
+  detailPayloads.dataHealth = detail("dataHealth", "基金数据质量详情", data.dataHealth);
+  detailPayloads.dataSuccess = detail("dataSuccess", "数据下载流程", { successCount: data.dataHealth.successCount, cachedCount: data.dataHealth.cachedCount, poolSize: data.dataHealth.poolSize, sourceCounts: data.dataHealth.sourceCounts });
+  detailPayloads.dataLatest = detail("dataLatest", "最新数据日期核对", { referenceLatestDate: data.dataHealth.referenceLatestDate, expectedLatestDate: data.dataHealth.expectedLatestDate, runTime: data.dataHealth.runTime });
+  detailPayloads.dataSource = detail("dataSource", "数据来源分布", data.dataHealth.sourceCounts || {});
+  detailPayloads.dataQuality = detail("fundList", "质量提示标的", data.dataHealth.qualityIssueCodes || []);
+  detailPayloads.dataFallback = detail("fundList", "备用源标的", data.dataHealth.fallbackCodes || []);
+  detailPayloads.dataFailed = detail("fundList", "失败标的", data.dataHealth.failedCodes || []);
+  detailPayloads.xueqiu = detail("xueqiu", "雪球调仓计划详情", data.xueqiu);
   app.className = "shell";
   app.innerHTML = `
     <header class="topbar">
@@ -415,7 +754,11 @@ function render() {
         <div class="monthly-grid">
           <table>
             <thead><tr><th>日期</th><th>持仓数</th><th>总仓位</th><th>主要持仓</th></tr></thead>
-            <tbody>${data.history.slice(-18).reverse().map((item) => `<tr><td>${html(item.date)}</td><td>${item.count}</td><td>${fmtPct(item.gross, 0)}</td><td>${item.holdings.slice(0, 5).map((h) => `${html(h.name)} ${fmtPct(h.weight, 0)}`).join(" / ")}</td></tr>`).join("")}</tbody>
+            <tbody>${data.history.slice(-18).reverse().map((item) => {
+              const key = `history:${item.date}`;
+              detailPayloads[key] = detail("history", `${item.date} 调仓记录`, item);
+              return `<tr class="detail-trigger" data-detail="${html(key)}" tabindex="0"><td>${html(item.date)}</td><td>${item.count}</td><td>${fmtPct(item.gross, 0)}</td><td>${item.holdings.slice(0, 5).map((h) => `${html(h.name)} ${fmtPct(h.weight, 0)}`).join(" / ")}</td></tr>`;
+            }).join("")}</tbody>
           </table>
         </div>
       </article>
@@ -443,7 +786,7 @@ function render() {
   document.querySelectorAll("[data-detail]").forEach((node) => {
     const open = () => {
       const item = detailPayloads[node.dataset.detail];
-      showModal(item?.title || "明细", stringifyDetail(item?.value ?? "暂无明细"));
+      showModal(item?.title || "明细", renderDetail(item));
     };
     node.addEventListener("click", open);
     node.addEventListener("keydown", (event) => {
