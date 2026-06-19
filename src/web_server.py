@@ -9,6 +9,8 @@ import mimetypes
 import os
 import secrets
 import time
+import urllib.error
+import urllib.request
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -21,6 +23,10 @@ BASE_DIR = SCRIPT_DIR.parent
 DASHBOARD_DIR = BASE_DIR / "dashboards" / "etf_rotation_dashboard"
 CONFIG_DIR = BASE_DIR / "config"
 AUTH_CONFIG = CONFIG_DIR / "web_auth.json"
+FEISHU_WEBHOOK = CONFIG_DIR / "feishu_webhook.txt"
+XUEQIU_CONFIG = CONFIG_DIR / "xueqiu_config.json"
+XUEQIU_COOKIE = CONFIG_DIR / "xueqiu_cookie.txt"
+DATA_JS = DASHBOARD_DIR / "data.js"
 SESSION_COOKIE = "etf_dashboard_session"
 SESSION_TTL_SECONDS = 12 * 60 * 60
 PBKDF2_ITERATIONS = 210_000
@@ -30,6 +36,17 @@ sessions: dict[str, dict[str, float | str]] = {}
 
 def b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
+
+
+def html_escape(value: object) -> str:
+    return (
+        str(value or "")
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+        .replace("'", "&#39;")
+    )
 
 
 def hash_password(password: str, salt: str | None = None) -> dict[str, str | int]:
@@ -77,6 +94,82 @@ def save_auth_config(config: dict) -> None:
     AUTH_CONFIG.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def read_text(path: Path) -> str:
+    if not path.exists():
+        return ""
+    return path.read_text(encoding="utf-8").strip()
+
+
+def write_text(path: Path, value: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(value.strip(), encoding="utf-8")
+
+
+def load_xueqiu_config() -> dict:
+    if XUEQIU_CONFIG.exists():
+        try:
+            return json.loads(XUEQIU_CONFIG.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {
+        "portfolio_code": "",
+        "portfolio_market": "cn",
+        "comment_template": "double_momentum_codex2 rebalance {signal_date} -> {exec_date}",
+        "weight_threshold": 0.1,
+        "rebalance_tolerance_pct": 2.0,
+        "timeout": 20,
+    }
+
+
+def save_xueqiu_config(data: dict) -> None:
+    current = load_xueqiu_config()
+    current.update(data)
+    XUEQIU_CONFIG.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def mask_secret(value: str, keep: int = 8) -> str:
+    text = value.strip()
+    if not text:
+        return ""
+    if len(text) <= keep * 2:
+        return "*" * len(text)
+    return f"{text[:keep]}...{text[-keep:]}"
+
+
+def http_json(url: str, payload: dict, headers: dict | None = None, timeout: int = 15) -> tuple[int, str]:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json", **(headers or {})},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return int(resp.status), resp.read().decode("utf-8", errors="replace")
+
+
+def http_get(url: str, headers: dict | None = None, timeout: int = 15) -> tuple[int, str]:
+    req = urllib.request.Request(url, headers=headers or {}, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return int(resp.status), resp.read().decode("utf-8", errors="replace")
+
+
+def dashboard_data_status() -> dict:
+    if not DATA_JS.exists():
+        return {"exists": False, "message": "data.js does not exist"}
+    text = DATA_JS.read_text(encoding="utf-8", errors="replace")
+    return {
+        "exists": True,
+        "size_kb": round(DATA_JS.stat().st_size / 1024, 1),
+        "has_series": '"series":[' in text,
+        "has_history": '"history":[' in text,
+        "has_monthly": '"monthly":' in text,
+        "generated_hint": text.split('"generatedAt":"', 1)[1].split('"', 1)[0] if '"generatedAt":"' in text else "",
+        "range_start": text.split('"start":"', 1)[1].split('"', 1)[0] if '"start":"' in text else "",
+        "range_end": text.split('"end":"', 1)[1].split('"', 1)[0] if '"end":"' in text else "",
+    }
+
+
 def make_session(username: str) -> str:
     token = secrets.token_urlsafe(36)
     sessions[token] = {"username": username, "expires_at": time.time() + SESSION_TTL_SECONDS}
@@ -118,7 +211,7 @@ def html_page(title: str, body: str) -> bytes:
         background: linear-gradient(135deg, #f6f2e8, #fffaf0 52%, #e6dcc9);
       }}
       main {{
-        width: min(420px, 100%);
+        width: min(920px, 100%);
         padding: 28px;
         border: 1px solid var(--line);
         border-radius: 10px;
@@ -128,7 +221,7 @@ def html_page(title: str, body: str) -> bytes:
       h1 {{ margin: 0 0 8px; font-size: 24px; }}
       p {{ margin: 0 0 22px; color: var(--muted); line-height: 1.7; }}
       label {{ display: grid; gap: 7px; margin: 14px 0; font-weight: 700; }}
-      input {{
+      input, textarea {{
         width: 100%;
         padding: 12px 13px;
         border: 1px solid var(--line);
@@ -136,6 +229,14 @@ def html_page(title: str, body: str) -> bytes:
         font: inherit;
         background: #fff;
       }}
+      textarea {{ min-height: 110px; resize: vertical; }}
+      .two {{ display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }}
+      .panel {{ padding: 16px; border: 1px solid var(--line); border-radius: 8px; margin: 16px 0; background: rgba(255,255,255,.48); }}
+      .row {{ display: flex; gap: 10px; flex-wrap: wrap; }}
+      .row button, .row a.button {{ width: auto; padding: 0 18px; }}
+      code {{ padding: 2px 6px; border-radius: 5px; background: rgba(23,34,29,.08); }}
+      pre {{ white-space: pre-wrap; word-break: break-word; padding: 12px; border-radius: 8px; background: rgba(23,34,29,.06); }}
+      @media (max-width: 720px) {{ .two {{ grid-template-columns: 1fr; }} }}
       button, a.button {{
         display: inline-flex;
         align-items: center;
@@ -207,6 +308,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_json(self, payload: dict, status: HTTPStatus = HTTPStatus.OK) -> None:
+        self.send_bytes(
+            json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            status=status,
+            content_type="application/json; charset=utf-8",
+        )
+
     def redirect(self, location: str, headers: dict[str, str] | None = None) -> None:
         self.send_response(HTTPStatus.SEE_OTHER)
         self.send_header("Location", location)
@@ -256,6 +364,93 @@ class DashboardHandler(BaseHTTPRequestHandler):
 </main>""",
         )
 
+    def admin_page(self) -> bytes:
+        xq = load_xueqiu_config()
+        webhook = read_text(FEISHU_WEBHOOK)
+        cookie = read_text(XUEQIU_COOKIE)
+        data_status = dashboard_data_status()
+        return html_page(
+            "接口配置 - ETF基金轮动看板",
+            f"""<main>
+  <h1>接口配置中心</h1>
+  <p>这里保存飞书和雪球接口配置，只允许登录用户访问。Cookie 和 Webhook 只保存在服务器本地 <code>config/</code> 目录。</p>
+
+  <section class="panel">
+    <h2>看板历史数据</h2>
+    <p>当前数据文件：{data_status.get('size_kb', 0)} KB，生成时间：{data_status.get('generated_hint') or '-'}，区间：{data_status.get('range_start') or '-'} 至 {data_status.get('range_end') or '-'}</p>
+    <pre id="dataStatus">{json.dumps(data_status, ensure_ascii=False, indent=2)}</pre>
+  </section>
+
+  <section class="panel">
+    <h2>飞书推送</h2>
+    <label>Webhook URL
+      <input id="feishuWebhook" value="{html_escape(webhook)}" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
+    </label>
+    <p>当前保存：{mask_secret(webhook) or '未配置'}</p>
+    <div class="row">
+      <button type="button" onclick="saveFeishu(false)">保存</button>
+      <button type="button" onclick="saveFeishu(true)">保存并测试</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>雪球组合</h2>
+    <div class="two">
+      <label>组合代码
+        <input id="portfolioCode" value="{html_escape(str(xq.get('portfolio_code', '')))}" placeholder="例如 ZH3603775" />
+      </label>
+      <label>调仓容忍度 %
+        <input id="rebalanceTolerance" value="{html_escape(str(xq.get('rebalance_tolerance_pct', 2.0)))}" />
+      </label>
+    </div>
+    <label>雪球网页 Cookie
+      <textarea id="xueqiuCookie" placeholder="粘贴 xueqiu.com 网页端完整 Cookie">{html_escape(cookie)}</textarea>
+    </label>
+    <p>当前 Cookie：{mask_secret(cookie) or '未配置'}</p>
+    <div class="row">
+      <button type="button" onclick="saveXueqiu(false)">保存</button>
+      <button type="button" onclick="saveXueqiu(true)">保存并测试登录态</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>操作结果</h2>
+    <pre id="result">等待操作...</pre>
+  </section>
+
+  <div class="row">
+    <a class="button" href="/">返回看板</a>
+    <a class="button" href="/change-password">修改登录密码</a>
+    <a class="button" href="/logout">退出登录</a>
+  </div>
+</main>
+<script>
+async function postJson(url, data) {{
+  const resp = await fetch(url, {{
+    method: "POST",
+    headers: {{"Content-Type": "application/json"}},
+    body: JSON.stringify(data)
+  }});
+  const json = await resp.json();
+  document.querySelector("#result").textContent = JSON.stringify(json, null, 2);
+}}
+function saveFeishu(test) {{
+  postJson("/api/admin/feishu", {{
+    webhook: document.querySelector("#feishuWebhook").value,
+    test
+  }});
+}}
+function saveXueqiu(test) {{
+  postJson("/api/admin/xueqiu", {{
+    portfolio_code: document.querySelector("#portfolioCode").value,
+    rebalance_tolerance_pct: document.querySelector("#rebalanceTolerance").value,
+    cookie: document.querySelector("#xueqiuCookie").value,
+    test
+  }});
+}}
+</script>""",
+        )
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
@@ -276,6 +471,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
             self.send_bytes(self.change_password_page())
             return
+        if path == "/admin":
+            if not self.require_login():
+                return
+            self.send_bytes(self.admin_page())
+            return
+        if path == "/api/admin/status":
+            if not self.require_login():
+                return
+            self.send_json(
+                {
+                    "ok": True,
+                    "data": dashboard_data_status(),
+                    "feishu": {"configured": bool(read_text(FEISHU_WEBHOOK))},
+                    "xueqiu": {
+                        "configured": bool(read_text(XUEQIU_COOKIE)),
+                        "portfolio_code": load_xueqiu_config().get("portfolio_code", ""),
+                    },
+                }
+            )
+            return
         if path == "/healthz":
             self.send_bytes(b"ok", content_type="text/plain; charset=utf-8")
             return
@@ -286,7 +501,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
-        form = parse_qs(self.read_body().decode("utf-8", errors="replace"))
+        raw_body = self.read_body()
+        is_json = "application/json" in (self.headers.get("Content-Type", "") or "")
+        form = {} if is_json else parse_qs(raw_body.decode("utf-8", errors="replace"))
+        payload = json.loads(raw_body.decode("utf-8", errors="replace") or "{}") if is_json else {}
         if path == "/login":
             username = form.get("username", [""])[0].strip()
             password = form.get("password", [""])[0]
@@ -296,6 +514,88 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self.redirect("/", {"Set-Cookie": cookie})
                 return
             self.send_bytes(self.login_page("账号或密码不正确"), status=HTTPStatus.UNAUTHORIZED)
+            return
+
+        if path == "/api/admin/feishu":
+            if not self.require_login():
+                return
+            webhook = str(payload.get("webhook", "")).strip()
+            should_test = bool(payload.get("test", False))
+            if webhook and not webhook.startswith("https://open.feishu.cn/open-apis/bot/v2/hook/"):
+                self.send_json({"ok": False, "message": "飞书 Webhook 格式不正确"}, HTTPStatus.BAD_REQUEST)
+                return
+            write_text(FEISHU_WEBHOOK, webhook)
+            result = {"ok": True, "message": "飞书 Webhook 已保存", "configured": bool(webhook)}
+            if should_test and webhook:
+                try:
+                    status, body = http_json(
+                        webhook,
+                        {
+                            "msg_type": "text",
+                            "content": {"text": "ETF轮动看板：飞书 Webhook 测试成功"},
+                        },
+                    )
+                    result.update({"test_ok": 200 <= status < 300, "http_status": status, "response": body[:500]})
+                except Exception as exc:
+                    result.update({"test_ok": False, "error": str(exc)})
+            self.send_json(result)
+            return
+
+        if path == "/api/admin/xueqiu":
+            if not self.require_login():
+                return
+            portfolio_code = str(payload.get("portfolio_code", "")).strip()
+            cookie = str(payload.get("cookie", "")).strip()
+            tolerance_raw = str(payload.get("rebalance_tolerance_pct", "2.0")).strip()
+            should_test = bool(payload.get("test", False))
+            try:
+                tolerance = float(tolerance_raw)
+            except ValueError:
+                tolerance = 2.0
+            save_xueqiu_config(
+                {
+                    "portfolio_code": portfolio_code,
+                    "portfolio_market": "cn",
+                    "rebalance_tolerance_pct": tolerance,
+                }
+            )
+            write_text(XUEQIU_COOKIE, cookie)
+            result = {
+                "ok": True,
+                "message": "雪球配置已保存",
+                "portfolio_code": portfolio_code,
+                "cookie_configured": bool(cookie),
+            }
+            if should_test:
+                if not portfolio_code or not cookie:
+                    result.update({"test_ok": False, "error": "请先填写组合代码和 Cookie"})
+                else:
+                    try:
+                        headers = {
+                            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122 Safari/537.36",
+                            "Cookie": cookie,
+                            "Referer": f"https://xueqiu.com/p/update?action=holdings&symbol={portfolio_code}",
+                            "Accept": "application/json,text/plain,*/*",
+                        }
+                        status, body = http_get(
+                            f"https://xueqiu.com/cubes/rebalancing/current.json?cube_symbol={portfolio_code}",
+                            headers=headers,
+                        )
+                        lower = body.lower()
+                        logged_in = status == 200 and "holdings" in lower and "login" not in lower
+                        result.update(
+                            {
+                                "test_ok": logged_in,
+                                "http_status": status,
+                                "message": "雪球登录态测试通过" if logged_in else "雪球返回异常，Cookie 可能失效",
+                                "response_preview": body[:800],
+                            }
+                        )
+                    except urllib.error.HTTPError as exc:
+                        result.update({"test_ok": False, "http_status": exc.code, "error": exc.read().decode("utf-8", errors="replace")[:800]})
+                    except Exception as exc:
+                        result.update({"test_ok": False, "error": str(exc)})
+            self.send_json(result)
             return
 
         if path == "/change-password":

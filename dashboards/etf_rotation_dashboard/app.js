@@ -202,7 +202,7 @@ function render() {
   app.innerHTML = `
     <header class="topbar">
       <div class="brand"><div class="brand-mark">轮</div><div><strong>${html(data.project.name)}</strong><span>${html(data.project.tagline)}</span></div></div>
-      <nav class="nav"><a href="#overview">总览</a><a href="#holdings">持仓</a><a href="#chart">净值</a><a href="#candidates">ETF池</a><a href="#history">调仓</a><a href="#data">数据</a><a href="/change-password">改密</a><a href="/logout">退出</a></nav>
+      <nav class="nav"><a href="#overview">总览</a><a href="#holdings">持仓</a><a href="#chart">净值</a><a href="#candidates">ETF池</a><a href="#history">调仓</a><a href="#data">数据</a><a href="/admin">接口配置</a><a href="/change-password">改密</a><a href="/logout">退出</a></nav>
       <button class="ghost-button" id="refreshInfo">生成于 ${html(data.project.generatedAt)}</button>
     </header>
 
