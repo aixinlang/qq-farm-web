@@ -67,6 +67,15 @@ body::before {
   backdrop-filter: blur(18px);
 }
 
+.top-actions,
+.panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+}
+
 .brand {
   display: flex;
   align-items: center;
@@ -92,7 +101,8 @@ body::before {
 }
 
 .nav a,
-.ghost-button {
+.ghost-button,
+.action-button {
   padding: 9px 12px;
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -103,8 +113,33 @@ body::before {
   font-weight: 800;
 }
 
-.ghost-button {
+.ghost-button,
+.action-button {
   cursor: pointer;
+}
+
+.action-button {
+  color: #fff;
+  border-color: transparent;
+  background: var(--green);
+}
+
+.secondary-action {
+  background: var(--blue);
+}
+
+.detail-trigger {
+  cursor: pointer;
+}
+
+.detail-trigger:hover {
+  outline: 2px solid rgba(19, 122, 85, 0.2);
+  outline-offset: 2px;
+}
+
+.detail-trigger:focus-visible {
+  outline: 3px solid rgba(19, 122, 85, 0.36);
+  outline-offset: 2px;
 }
 
 .hero {
@@ -567,6 +602,68 @@ td:first-child {
   color: var(--muted);
   border-radius: 18px;
   background: rgba(24, 34, 29, 0.055);
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: none;
+  place-items: center;
+  padding: 22px;
+  background: rgba(24, 34, 29, 0.38);
+  backdrop-filter: blur(8px);
+}
+
+.modal-backdrop.show {
+  display: grid;
+}
+
+.modal-panel {
+  width: min(940px, 100%);
+  max-height: min(82vh, 780px);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: #fffaf0;
+  box-shadow: 0 26px 90px rgba(24, 34, 29, 0.28);
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.modal-head h3 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.modal-close {
+  min-width: 70px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 8px 12px;
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.7);
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.modal-body {
+  margin: 0;
+  padding: 18px;
+  overflow: auto;
+  color: #24312a;
+  font: 13px/1.55 Consolas, "Microsoft YaHei UI", monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 @media (max-width: 1120px) {

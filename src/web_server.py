@@ -8,6 +8,9 @@ import json
 import mimetypes
 import os
 import secrets
+import subprocess
+import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -24,14 +27,17 @@ DASHBOARD_DIR = BASE_DIR / "dashboards" / "etf_rotation_dashboard"
 CONFIG_DIR = BASE_DIR / "config"
 AUTH_CONFIG = CONFIG_DIR / "web_auth.json"
 FEISHU_WEBHOOK = CONFIG_DIR / "feishu_webhook.txt"
+FEISHU_EVENT_TOKEN = CONFIG_DIR / "feishu_event_token.txt"
 XUEQIU_CONFIG = CONFIG_DIR / "xueqiu_config.json"
 XUEQIU_COOKIE = CONFIG_DIR / "xueqiu_cookie.txt"
 DATA_JS = DASHBOARD_DIR / "data.js"
 SESSION_COOKIE = "etf_dashboard_session"
 SESSION_TTL_SECONDS = 12 * 60 * 60
 PBKDF2_ITERATIONS = 210_000
+RUN_TIMEOUT_SECONDS = 20 * 60
 
 sessions: dict[str, dict[str, float | str]] = {}
+run_lock = threading.Lock()
 
 
 def b64(data: bytes) -> str:
@@ -168,6 +174,266 @@ def dashboard_data_status() -> dict:
         "range_start": text.split('"start":"', 1)[1].split('"', 1)[0] if '"start":"' in text else "",
         "range_end": text.split('"end":"', 1)[1].split('"', 1)[0] if '"end":"' in text else "",
     }
+
+
+def load_dashboard_data() -> dict:
+    if not DATA_JS.exists():
+        raise FileNotFoundError("dashboard data.js does not exist")
+    text = DATA_JS.read_text(encoding="utf-8", errors="replace").strip()
+    if "=" not in text:
+        raise ValueError("dashboard data.js format is invalid")
+    json_text = text.split("=", 1)[1].strip()
+    if json_text.endswith(";"):
+        json_text = json_text[:-1].strip()
+    return json.loads(json_text)
+
+
+def fmt_weight(value: object) -> str:
+    try:
+        return f"{float(value):.0f}%"
+    except (TypeError, ValueError):
+        return "-"
+
+
+def build_current_signal_text(source: str = "网页") -> str:
+    data = load_dashboard_data()
+    project = data.get("project", {})
+    signal = data.get("signal", {})
+    state = signal.get("state", {}) or {}
+    xueqiu = data.get("xueqiu", {}) or {}
+    health = data.get("dataHealth", {}) or {}
+    holdings = data.get("targetHoldings", []) or []
+    changes = xueqiu.get("changes") or signal.get("changes") or []
+
+    lines = [
+        "【ETF轮动 今日调仓】",
+        f"触发来源：{source}",
+        f"生成时间：{project.get('generatedAt') or '-'}",
+        f"信号日：{signal.get('signalDate') or xueqiu.get('signalDate') or '-'}",
+        f"执行日：{signal.get('execDate') or xueqiu.get('execDate') or '-'}",
+        f"市场状态：{signal.get('marketStatus') or '-'}",
+        f"综合得分：{state.get('avgScore', '-')}",
+        "",
+        "目标持仓：",
+    ]
+
+    if holdings:
+        for item in holdings[:12]:
+            lines.append(f"- {item.get('name', '-')} {item.get('symbol', '')}：{fmt_weight(item.get('weight'))}")
+    else:
+        lines.append("- 暂无目标持仓")
+
+    lines.append("")
+    lines.append("调仓变化：")
+    if changes:
+        for item in changes[:12]:
+            current = fmt_weight(item.get("current"))
+            target = fmt_weight(item.get("target"))
+            delta = fmt_weight(item.get("delta"))
+            lines.append(f"- {item.get('name', '-')} {item.get('symbol', '')}：{current} -> {target}，变化 {delta}")
+    else:
+        lines.append("- 最新信号没有需要提交的调仓变化")
+
+    top_scores = signal.get("topScores") or []
+    if top_scores:
+        lines.append("")
+        lines.append("强势候选：")
+        for item in top_scores[:5]:
+            symbol, name, score, category = (list(item) + ["", "", "", ""])[:4]
+            lines.append(f"- {name} {symbol}：{score} 分，{category}")
+
+    lines.extend(
+        [
+            "",
+            f"数据质量：{health.get('freshCoveragePct', '-')}%，最新数据日 {health.get('referenceLatestDate') or '-'}",
+            "提示：这是模型信号摘要，实盘操作前请自行复核。",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def send_feishu_text(text: str) -> dict:
+    webhook = read_text(FEISHU_WEBHOOK)
+    if not webhook:
+        return {"ok": False, "message": "飞书 Webhook 未配置"}
+    status, body = http_json(
+        webhook,
+        {"msg_type": "text", "content": {"text": text}},
+        timeout=20,
+    )
+    ok = 200 <= status < 300
+    try:
+        parsed = json.loads(body or "{}")
+        if "StatusCode" in parsed:
+            ok = ok and int(parsed.get("StatusCode", -1)) == 0
+        if "code" in parsed:
+            ok = ok and int(parsed.get("code", -1)) == 0
+    except Exception:
+        parsed = None
+    return {
+        "ok": ok,
+        "http_status": status,
+        "response": body[:1000],
+        "parsed": parsed,
+    }
+
+
+def push_current_signal_to_feishu(source: str = "网页") -> dict:
+    text = build_current_signal_text(source)
+    result = send_feishu_text(text)
+    result["message"] = "飞书推送成功" if result.get("ok") else "飞书推送失败"
+    result["preview"] = text
+    return result
+
+
+def feishu_event_token_ok(payload: dict) -> bool:
+    expected = read_text(FEISHU_EVENT_TOKEN)
+    if not expected:
+        return True
+    header = payload.get("header") if isinstance(payload.get("header"), dict) else {}
+    got = str(payload.get("token") or header.get("token") or "")
+    return bool(got) and hmac.compare_digest(got, expected)
+
+
+def extract_feishu_message_text(payload: dict) -> str:
+    event = payload.get("event") if isinstance(payload.get("event"), dict) else {}
+    message = event.get("message") if isinstance(event.get("message"), dict) else {}
+    content = message.get("content") or event.get("text") or payload.get("text") or ""
+    if isinstance(content, str):
+        try:
+            parsed = json.loads(content)
+            if isinstance(parsed, dict):
+                return str(parsed.get("text") or parsed.get("content") or "")
+        except Exception:
+            return content
+    if isinstance(content, dict):
+        return str(content.get("text") or content.get("content") or "")
+    return ""
+
+
+def handle_feishu_event(payload: dict) -> tuple[dict, HTTPStatus]:
+    if payload.get("type") == "url_verification" or payload.get("challenge"):
+        if not feishu_event_token_ok(payload):
+            return {"ok": False, "message": "飞书事件 Token 校验失败"}, HTTPStatus.FORBIDDEN
+        return {"challenge": payload.get("challenge", "")}, HTTPStatus.OK
+
+    if not feishu_event_token_ok(payload):
+        return {"ok": False, "message": "飞书事件 Token 校验失败"}, HTTPStatus.FORBIDDEN
+
+    text = extract_feishu_message_text(payload)
+    header = payload.get("header") if isinstance(payload.get("header"), dict) else {}
+    event_type = str(header.get("event_type") or payload.get("type") or "")
+    if event_type and event_type != "im.message.receive_v1":
+        return {"ok": True, "message": f"事件已忽略：{event_type}"}, HTTPStatus.OK
+
+    if any(keyword in text for keyword in ("今日调仓", "调仓", "ETF", "etf")):
+        try:
+            result = push_current_signal_to_feishu("飞书聊天命令")
+        except Exception as exc:
+            result = {"ok": False, "error": str(exc)}
+        return {"ok": bool(result.get("ok")), "message": "已处理飞书聊天命令", "push": result}, HTTPStatus.OK
+
+    return {"ok": True, "message": "未命中命令，已忽略", "text": text[:200]}, HTTPStatus.OK
+
+
+def tail_text(text: str, max_chars: int = 8000) -> str:
+    if len(text) <= max_chars:
+        return text
+    return text[-max_chars:]
+
+
+def run_process(args: list[str], timeout: int = RUN_TIMEOUT_SECONDS) -> dict:
+    started = time.time()
+    try:
+        result = subprocess.run(
+            args,
+            cwd=BASE_DIR,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+        output = (result.stdout or "") + ("\n" + result.stderr if result.stderr else "")
+        return {
+            "ok": result.returncode == 0,
+            "returncode": result.returncode,
+            "elapsed_seconds": round(time.time() - started, 1),
+            "command": " ".join(args),
+            "output_tail": tail_text(output),
+        }
+    except subprocess.TimeoutExpired as exc:
+        output = (exc.stdout or "") + ("\n" + exc.stderr if exc.stderr else "")
+        return {
+            "ok": False,
+            "returncode": None,
+            "elapsed_seconds": round(time.time() - started, 1),
+            "command": " ".join(args),
+            "error": f"Command timed out after {timeout} seconds",
+            "output_tail": tail_text(output),
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "returncode": None,
+            "elapsed_seconds": round(time.time() - started, 1),
+            "command": " ".join(args),
+            "error": str(exc),
+            "output_tail": "",
+        }
+
+
+def rebuild_dashboard_step() -> dict:
+    return run_process([sys.executable, str(DASHBOARD_DIR / "build_dashboard.py")], timeout=180)
+
+
+def run_update_pipeline(mode: str) -> dict:
+    if not run_lock.acquire(blocking=False):
+        return {"ok": False, "message": "已有更新任务正在运行，请稍后再试。"}
+
+    started = time.time()
+    try:
+        steps: list[dict] = []
+        if mode == "xueqiu":
+            steps.append(
+                run_process(
+                    [
+                        sys.executable,
+                        str(BASE_DIR / "src" / "step4_daily_signal.py"),
+                        "--skip-refresh",
+                        "--dry-run",
+                        "--xq-dry-run",
+                    ],
+                    timeout=RUN_TIMEOUT_SECONDS,
+                )
+            )
+        else:
+            steps.append(
+                run_process(
+                    [
+                        sys.executable,
+                        str(BASE_DIR / "src" / "run_all.py"),
+                        "--no-dashboard",
+                        "--dry-run",
+                    ],
+                    timeout=RUN_TIMEOUT_SECONDS,
+                )
+            )
+
+        if steps[-1].get("ok"):
+            steps.append(rebuild_dashboard_step())
+
+        ok = all(step.get("ok") for step in steps)
+        return {
+            "ok": ok,
+            "mode": mode,
+            "message": "更新完成" if ok else "更新失败，请查看日志尾部",
+            "elapsed_seconds": round(time.time() - started, 1),
+            "steps": steps,
+            "data": dashboard_data_status(),
+        }
+    finally:
+        run_lock.release()
 
 
 def make_session(username: str) -> str:
@@ -367,6 +633,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def admin_page(self) -> bytes:
         xq = load_xueqiu_config()
         webhook = read_text(FEISHU_WEBHOOK)
+        event_token = read_text(FEISHU_EVENT_TOKEN)
         cookie = read_text(XUEQIU_COOKIE)
         data_status = dashboard_data_status()
         return html_page(
@@ -386,6 +653,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
     <label>Webhook URL
       <input id="feishuWebhook" value="{html_escape(webhook)}" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
     </label>
+    <label>事件回调 Verification Token
+      <input id="feishuEventToken" value="{html_escape(event_token)}" placeholder="飞书开放平台事件订阅里的 Verification Token" />
+    </label>
+    <p>聊天框输入“今日调仓 @机器人”需要飞书开放平台事件订阅。回调地址填 <code>http://yangugu.xyz:8088/api/feishu/events</code>；如果以后配好 HTTPS，就填 <code>https://yangugu.xyz/api/feishu/events</code>。事件加密先不要开启。</p>
     <p>当前保存：{mask_secret(webhook) or '未配置'}</p>
     <div class="row">
       <button type="button" onclick="saveFeishu(false)">保存</button>
@@ -437,6 +708,7 @@ async function postJson(url, data) {{
 function saveFeishu(test) {{
   postJson("/api/admin/feishu", {{
     webhook: document.querySelector("#feishuWebhook").value,
+    event_token: document.querySelector("#feishuEventToken").value,
     test
   }});
 }}
@@ -483,7 +755,10 @@ function saveXueqiu(test) {{
                 {
                     "ok": True,
                     "data": dashboard_data_status(),
-                    "feishu": {"configured": bool(read_text(FEISHU_WEBHOOK))},
+                    "feishu": {
+                        "configured": bool(read_text(FEISHU_WEBHOOK)),
+                        "event_token_configured": bool(read_text(FEISHU_EVENT_TOKEN)),
+                    },
                     "xueqiu": {
                         "configured": bool(read_text(XUEQIU_COOKIE)),
                         "portfolio_code": load_xueqiu_config().get("portfolio_code", ""),
@@ -504,7 +779,18 @@ function saveXueqiu(test) {{
         raw_body = self.read_body()
         is_json = "application/json" in (self.headers.get("Content-Type", "") or "")
         form = {} if is_json else parse_qs(raw_body.decode("utf-8", errors="replace"))
-        payload = json.loads(raw_body.decode("utf-8", errors="replace") or "{}") if is_json else {}
+        try:
+            payload = json.loads(raw_body.decode("utf-8", errors="replace") or "{}") if is_json else {}
+        except json.JSONDecodeError:
+            self.send_json({"ok": False, "message": "JSON 格式不正确"}, HTTPStatus.BAD_REQUEST)
+            return
+        if path == "/api/feishu/events":
+            if not is_json:
+                self.send_json({"ok": False, "message": "飞书事件必须使用 JSON"}, HTTPStatus.BAD_REQUEST)
+                return
+            result, status = handle_feishu_event(payload)
+            self.send_json(result, status)
+            return
         if path == "/login":
             username = form.get("username", [""])[0].strip()
             password = form.get("password", [""])[0]
@@ -520,12 +806,20 @@ function saveXueqiu(test) {{
             if not self.require_login():
                 return
             webhook = str(payload.get("webhook", "")).strip()
+            event_token = str(payload.get("event_token", "")).strip()
             should_test = bool(payload.get("test", False))
             if webhook and not webhook.startswith("https://open.feishu.cn/open-apis/bot/v2/hook/"):
                 self.send_json({"ok": False, "message": "飞书 Webhook 格式不正确"}, HTTPStatus.BAD_REQUEST)
                 return
             write_text(FEISHU_WEBHOOK, webhook)
-            result = {"ok": True, "message": "飞书 Webhook 已保存", "configured": bool(webhook)}
+            write_text(FEISHU_EVENT_TOKEN, event_token)
+            result = {
+                "ok": True,
+                "message": "飞书配置已保存",
+                "configured": bool(webhook),
+                "event_token_configured": bool(event_token),
+                "event_callback": "/api/feishu/events",
+            }
             if should_test and webhook:
                 try:
                     status, body = http_json(
@@ -596,6 +890,26 @@ function saveXueqiu(test) {{
                     except Exception as exc:
                         result.update({"test_ok": False, "error": str(exc)})
             self.send_json(result)
+            return
+
+        if path == "/api/admin/push-feishu":
+            if not self.require_login():
+                return
+            source = str(payload.get("source", "网页按钮")).strip() or "网页按钮"
+            try:
+                self.send_json(push_current_signal_to_feishu(source))
+            except Exception as exc:
+                self.send_json({"ok": False, "message": "飞书推送失败", "error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+
+        if path == "/api/admin/run-update":
+            if not self.require_login():
+                return
+            mode = str(payload.get("mode", "full")).strip().lower()
+            if mode not in {"full", "xueqiu"}:
+                self.send_json({"ok": False, "message": "Unknown update mode"}, HTTPStatus.BAD_REQUEST)
+                return
+            self.send_json(run_update_pipeline(mode))
             return
 
         if path == "/change-password":
